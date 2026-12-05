@@ -1,0 +1,10 @@
+# your own data: never commit
+.apify_token
+profile.json
+jobhunt.db
+jobs.csv
+applications/
+cover_note_template.txt
+__pycache__/
+.venv/
+browser-profile/
