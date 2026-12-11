@@ -37,6 +37,65 @@ Sent 3 application(s).
 1 question(s) need your answer: choose 'Answer waiting questions'.
 ```
 
+## How it works
+
+```mermaid
+flowchart TD
+    setup["Setup, once: your profile, your form details, your Apify token"]
+
+    subgraph S1["1. Find"]
+        li["LinkedIn jobs"]
+        iim["iimjobs jobs"]
+        extra["Other job scrapers you add"]
+        fetch["Fetch fresh postings through Apify"]
+        li --> fetch
+        iim --> fetch
+        extra --> fetch
+    end
+
+    subgraph S2["2. Filter and rank"]
+        filter["Drop jobs already seen, unwanted title words, blocked companies"]
+        score["Score each job out of 100"]
+        filter --> score
+    end
+
+    subgraph S3["3. Auto-apply, up to your daily limit"]
+        open["Open the job in the program's own browser"]
+        form["Fill the LinkedIn Easy Apply or iimjobs form"]
+        open --> form
+    end
+
+    db[("jobhunt.db, on your computer")]
+    short["Shortlist"]
+    bank["Answer bank"]
+    applied["Applied"]
+    unsure["No confirmation after Submit"]
+    ask["Unknown question: waits for your answer"]
+    manual["Applies on the company's site: left for you, cover note ready"]
+    stop["Sign-in wall, site limit or security check: that site stops"]
+    recheck{"Next run: does the job page show the application?"}
+    learn["4. Learn: jobs you apply to, skip or hear back from"]
+
+    setup --> fetch
+    fetch --> db
+    db --> filter
+    score --> short
+    short --> open
+    bank --> form
+    form --> applied
+    form --> unsure
+    form --> ask
+    form --> manual
+    form --> stop
+    unsure --> recheck
+    recheck -->|Yes| applied
+    recheck -->|"No: back in the queue once"| short
+    ask -->|"You answer once, it is saved"| bank
+    applied --> learn
+    manual --> learn
+    learn -->|"Similar jobs rank higher or lower"| score
+```
+
 ## Quick start (Windows and Mac)
 
 1. **Install Python 3.8 or newer** from [python.org](https://www.python.org/downloads/). On Windows, tick
