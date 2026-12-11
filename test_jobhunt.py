@@ -245,6 +245,13 @@ class Answers(unittest.TestCase):
         self.assertEqual(jh.pick_option(["Yes", "No"], "yes"), "Yes")
         self.assertIsNone(jh.pick_option(["A", "B"], "zzz"))
 
+    def test_yes_picks_the_only_acknowledgement_option(self):
+        self.assertEqual(jh.pick_option(["Acknowledge/Confirm"], "Yes"), "Acknowledge/Confirm")
+        self.assertEqual(jh.pick_option(["I agree"], "yes"), "I agree")
+        self.assertIsNone(jh.pick_option(["Acknowledge/Confirm"], "No"))
+        self.assertIsNone(jh.pick_option(["Maybe later"], "Yes"))
+        self.assertIsNone(jh.pick_option(["I agree", "I do not agree"], "Yes"))
+
     def test_unknown_question_waits_in_the_queue_until_answered(self):
         ask = jh.make_answer_fn(self.con, interactive=False)
         self.assertIsNone(ask("Are you open to travel?", ["Yes", "No"]))
@@ -260,6 +267,10 @@ class Answers(unittest.TestCase):
     def test_applied_today_counts_only_sent_applications(self):
         jh.log_apply(self.con, "a|b", "linkedin", "applied", "")
         jh.log_apply(self.con, "c|d", "linkedin", "manual", "")
+        self.assertEqual(jh.applied_today(self.con), 1)
+
+    def test_applied_today_counts_unconfirmed_submits(self):
+        jh.log_apply(self.con, "a|b", "linkedin", "unconfirmed", "")
         self.assertEqual(jh.applied_today(self.con), 1)
 
 
@@ -319,6 +330,12 @@ class ApplyLoop(unittest.TestCase):
             self.calls.append(url)
             return self.results.get(url, ("applied", ""))
         fake.apply = apply
+        self.checks, self.looked = {}, []
+
+        def check(page, site, url):
+            self.looked.append(url)
+            return self.checks.get(url, "unknown")
+        fake.check = check
         self.saved = {k: getattr(jh, k) for k in ("ensure_playwright", "BROWSER_DIR", "HERE", "TEMPLATE_PATH")}
         self.tmp = tempfile.mkdtemp()
         jh.ensure_playwright, jh.BROWSER_DIR, jh.HERE = (lambda yes=False: True), self.tmp, self.tmp
@@ -356,6 +373,63 @@ class ApplyLoop(unittest.TestCase):
         self.results["https://www.linkedin.com/jobs/view/1"] = ("ready", "")
         jh.auto_apply(dict(PROFILE, apply_min_score=35), self.con, dry_run=True, yes=True)
         self.assertEqual(self.con.execute("SELECT status FROM jobs").fetchone()[0], "new")
+
+    def status(self):
+        return self.con.execute("SELECT status FROM jobs").fetchone()[0]
+
+    def run_once(self):
+        jh.auto_apply(dict(PROFILE, apply_min_score=35, daily_apply_limit=10), self.con, yes=True)
+
+    def test_submit_without_confirmation_is_not_retried_and_counts_toward_the_limit(self):
+        u = "https://www.linkedin.com/jobs/view/1"
+        self.add("A", u)
+        self.results[u] = ("unconfirmed", "")
+        self.run_once()
+        self.assertEqual(self.status(), "unconfirmed")
+        self.assertEqual(jh.applied_today(self.con), 1)
+        self.calls.clear()
+        self.run_once()
+        self.assertNotIn(u, self.calls)
+        self.assertEqual(self.looked, [u])
+
+    def test_job_page_showing_the_application_files_it_as_applied(self):
+        u = "https://www.iimjobs.com/j/3"
+        self.add("A", u)
+        self.results[u] = ("unconfirmed", "")
+        self.run_once()
+        self.checks[u] = "applied"
+        self.run_once()
+        self.assertEqual(self.status(), "applied")
+
+    def test_not_sent_goes_back_in_the_queue_once_then_is_left_for_the_user(self):
+        u = "https://www.linkedin.com/jobs/view/1"
+        self.add("A", u)
+        self.results[u] = ("unconfirmed", "")
+        self.checks[u] = "not_sent"
+        self.run_once()
+        self.run_once()
+        self.assertEqual(self.status(), "new")
+        self.run_once()                           # applied again, still unconfirmed
+        self.run_once()
+        self.assertEqual(self.status(), "manual")
+
+    def test_page_that_cannot_be_read_three_times_is_left_for_the_user(self):
+        u = "https://www.linkedin.com/jobs/view/1"
+        self.add("A", u)
+        self.results[u] = ("unconfirmed", "")
+        self.run_once()
+        for _ in range(3):
+            self.assertEqual(self.status(), "unconfirmed")
+            self.run_once()
+        self.assertEqual(self.status(), "manual")
+
+    def test_dry_run_does_not_look_at_unconfirmed_jobs(self):
+        u = "https://www.linkedin.com/jobs/view/1"
+        self.add("A", u)
+        self.results[u] = ("unconfirmed", "")
+        self.run_once()
+        jh.auto_apply(dict(PROFILE, apply_min_score=35), self.con, dry_run=True, yes=True)
+        self.assertEqual(self.looked, [])
 
 
 class Files(unittest.TestCase):

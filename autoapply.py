@@ -20,6 +20,8 @@ LI_LIMIT = re.compile(r"reached today.s easy apply limit", re.I)
 EASY = re.compile(r"^\s*easy apply", re.I)
 NEXT = re.compile(r"^\s*(continue to next step|next|review( your application)?|continue)\s*$", re.I)
 SUBMIT = re.compile(r"^\s*submit( application)?\s*$", re.I)
+APPLIED = re.compile(r"\bapplied \d+ \w+ ago\b|application submitted", re.I)
+HEAR = re.compile(r"how did you (hear|find|learn|come to know)|hear about (us|this|the)|source of (your )?application", re.I)
 
 
 def _pause(lo=0.6, hi=1.4):
@@ -69,7 +71,7 @@ def _text(page):
 
 def apply(page, site, url, answer, resume="", dry_run=False):
     """Apply to one job. Returns (result, note). result: applied, ready (dry run), already, manual, needs_answers,
-    closed, signed_out, limit, blocked or error. `answer(question, options)` returns the answer text or None."""
+    unconfirmed (Submit clicked, no confirmation seen), closed, signed_out, limit, blocked or error. `answer(question, options)` returns the answer text or None."""
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
         _pause(2, 3.5)
@@ -81,6 +83,25 @@ def apply(page, site, url, answer, resume="", dry_run=False):
         return (_linkedin if site == "linkedin" else _iimjobs)(page, answer, resume, dry_run)
     except Exception as e:                        # a page that changed under us: report it, never stop the whole run
         return "error", f"{type(e).__name__}: {(str(e).splitlines() or [''])[0][:100]}"
+
+
+def check(page, site, url):
+    """Re-open a job whose Submit showed no confirmation. Returns applied, not_sent or unknown."""
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        _pause(2, 3.5)
+        if site == "iimjobs":
+            s = page.evaluate(IIM_PAGE_JS)
+            if s["applied"]:
+                return "applied"
+            return "not_sent" if s["apply"] and not (s["disabled"] or s["login"]) else "unknown"
+        if APPLIED.search(_text(page)):
+            return "applied"
+        btn = page.get_by_role("button", name=EASY).or_(page.get_by_role("link", name=EASY)).first
+        btn.wait_for(state="visible", timeout=12000 if PACE else 1500)
+        return "not_sent"                         # Easy Apply is still offered to this account
+    except Exception:                             # signed out, closed with no status, page changed: decide later
+        return "unknown"
 
 
 # ---------------------------------------------------------------- LinkedIn Easy Apply
@@ -131,7 +152,7 @@ LI_FORM_JS = r"""() => {
               value, options: placeholder ? opts.slice(1) : opts,
               numeric: e.type === 'number' || /numeric/i.test((e.id || '') + ' ' + (e.getAttribute('inputmode') || '')),
               typeahead: e.getAttribute('role') === 'combobox' || e.getAttribute('aria-autocomplete') === 'list',
-              invalid: e.getAttribute('aria-invalid') === 'true'};
+              invalid: e.getAttribute('aria-invalid') === 'true', legend: kind === 'checkbox' ? legend(e) : ''};
     });
   const buttons = [...root.querySelectorAll('button')].filter(vis).map(name);
   const errors = [...root.querySelectorAll('[role=alert], .artdeco-inline-feedback--error')].filter(vis).map(text).filter(Boolean);
@@ -140,7 +161,10 @@ LI_FORM_JS = r"""() => {
 
 
 def _linkedin(page, answer, resume, dry_run):
-    if re.search(r"no longer accepting applications", _text(page), re.I):
+    text = _text(page)
+    if APPLIED.search(text):                      # read before "closed": an applied job that closed is still applied
+        return "already", ""
+    if re.search(r"no longer accepting applications", text, re.I):
         return "closed", ""
     btn = page.get_by_role("button", name=EASY).or_(page.get_by_role("link", name=EASY)).first
     try:
@@ -149,8 +173,6 @@ def _linkedin(page, answer, resume, dry_run):
         text = _text(page)
         if re.search(r"\bjoin now\b", text, re.I) and re.search(r"\bsign in\b", text, re.I):
             return "signed_out", ""               # LinkedIn's guest view of a job hides Easy Apply
-        if re.search(r"\bapplied \d+ \w+ ago\b|application submitted", text, re.I):
-            return "already", ""
         return "manual", ""
     btn.click()
     _pause(2, 3)
@@ -176,7 +198,7 @@ def _linkedin(page, answer, resume, dry_run):
                     _close(page)
                     return "applied", ""
                 _pause(0.8, 1.2)
-            return "error", "no confirmation after Submit"
+            return "unconfirmed", ""
         state = (tuple(f["question"] for f in form["fields"]), tuple(form["errors"]))
         if state == seen:                         # Next did not move on: the form rejected something
             _discard(page)
@@ -215,7 +237,7 @@ def _check(loc):
 
 def _fill(page, fields, answer, resume):
     """Fill the required, empty fields of one form step. Returns the questions it had no answer for."""
-    missing, groups = [], {}
+    missing, groups, hear = [], {}, []
     for f in fields:
         loc = page.locator(f'[data-jsa="{f["i"]}"]')
         kind = f["kind"]
@@ -225,6 +247,9 @@ def _fill(page, fields, answer, resume):
         if kind == "file":
             if f["required"] and resume and os.path.exists(resume):
                 loc.set_input_files(resume)
+            continue
+        if kind == "checkbox" and HEAR.search(f["legend"]):
+            hear.append(f)
             continue
         if kind == "checkbox":                    # only required boxes; "Follow company" and the like stay as they are
             if f["required"] and not f["value"]:
@@ -250,6 +275,12 @@ def _fill(page, fields, answer, resume):
                 page.keyboard.press("ArrowDown")
                 page.keyboard.press("Enter")
         _pause(0.3, 0.9)
+    if hear and not any(o["value"] for o in hear):  # "How did you hear" as tick boxes: one answer, LinkedIn
+        hit = next((o for o in hear if re.search(r"linkedin", o["option"], re.I)), None)
+        if hit:
+            _check(page.locator(f'[data-jsa="{hit["i"]}"]'))
+        elif any(o["required"] for o in hear):
+            missing.append(hear[0]["legend"])
     for opts in groups.values():
         if any(o["value"] for o in opts) or not any(o["required"] for o in opts):
             continue
@@ -323,10 +354,10 @@ def _iimjobs(page, answer, resume, dry_run):
     s = page.evaluate(IIM_PAGE_JS)
     if s["login"]:
         return "signed_out", ""
+    if s["applied"] and not s["apply"]:           # before "closed": an applied job that expired is still applied
+        return "already", ""
     if s["closed"] or s["disabled"]:
         return "closed", ""
-    if s["applied"] and not s["apply"]:
-        return "already", ""
     if not s["apply"]:
         return "manual", "no Apply button"
     if dry_run:
@@ -363,4 +394,4 @@ def _iimjobs(page, answer, resume, dry_run):
         if _iim_applied(page):
             return "applied", ""
         _pause(0.8, 1.2)
-    return "error", "no confirmation after Apply"
+    return "unconfirmed", ""

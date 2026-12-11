@@ -62,7 +62,7 @@ ALIAS = {"sr": "senior", "snr": "senior", "jr": "junior", "mgr": "manager", "dir
          "gurgaon": "gurugram", "bombay": "mumbai", "madras": "chennai", "calcutta": "kolkata"}
 # Feedback weights: how much each status teaches the ranking (negative = "show me less of this").
 LESSON = {"applied": 1, "interview": 2, "offer": 3, "skipped": -1}
-STATUSES = ("new", "later", "manual", "applied", "skipped", "closed", "interview", "rejected", "offer")
+STATUSES = ("new", "later", "manual", "unconfirmed", "applied", "skipped", "closed", "interview", "rejected", "offer")
 # Common application questions, however they are worded: one saved answer serves them all. Checked in order.
 RULES = [("expected_salary", r"\bexpect\w*\b.*\b(salary|ctc|compensation|pay)\b|\b(salary|ctc|compensation)\b.*\bexpect"),
          ("current_salary", r"\bcurrent\b.*\b(salary|ctc|compensation)\b|\b(salary|ctc|compensation)\b.*\bcurrent\b"),
@@ -344,7 +344,10 @@ def pick_option(options, answer):
                 return o
             if len(nums) == 1 and (nums[0] == x or (re.search(r"\+|more|above", o.lower()) and x >= nums[0])):
                 return o
-    return next((o for o in opts if o.strip().lower().startswith(a)), None)
+    hit = next((o for o in opts if o.strip().lower().startswith(a)), None)
+    if not hit and a.startswith("yes") and len(opts) == 1 and re.search(r"acknowledg|confirm|agree|accept|understand", opts[0], re.I):
+        hit = opts[0]                             # a dropdown whose only real choice is "Acknowledge/Confirm"
+    return hit
 
 
 def save_answer(con, question, answer):
@@ -418,7 +421,7 @@ def log_apply(con, key, site, result, note):
 
 
 def applied_today(con):
-    return con.execute("SELECT COUNT(*) FROM applies WHERE result = 'applied' AND at >= ?",
+    return con.execute("SELECT COUNT(*) FROM applies WHERE result IN ('applied', 'unconfirmed') AND at >= ?",
                        (datetime.now(timezone.utc).date().isoformat(),)).fetchone()[0]
 
 
@@ -508,6 +511,7 @@ def load_token():
 # ---------------------------------------------------------------- commands
 
 MESSAGES = {"applied": "applied", "ready": "ready, not sent (dry run)", "already": "already applied",
+            "unconfirmed": "Submit clicked but no confirmation shown; the job page is checked again next run",
             "manual": "applies on the company's site, left for you", "needs_answers": "needs an answer from you",
             "closed": "no longer open", "signed_out": "signed out, stopping this site for now",
             "limit": "the site's daily limit is reached, stopping this site for today",
@@ -721,11 +725,12 @@ def auto_apply(p, con, dry_run=False, yes=False):
     todo = [(s, j) for s, why, j in shortlist(con, p)
             if s >= p["apply_min_score"] and j["status"] != "manual" and site_of(j["url"]) != "other"]
     left = max(0, int(p["daily_apply_limit"]) - applied_today(con))
-    if not todo:
+    unsure = [] if dry_run else [dict(r) for r in con.execute("SELECT * FROM jobs WHERE status = 'unconfirmed'")]
+    if not todo and not unsure:
         print(f"No new LinkedIn or iimjobs jobs score {p['apply_min_score']} or more. "
               "Find new jobs, or lower apply_min_score in 'Edit my profile'.")
         return
-    if not left and not dry_run:
+    if not left and not dry_run and not unsure:
         print(f"Today's limit of {p['daily_apply_limit']} applications is reached. More tomorrow.")
         return
     if not ensure_playwright(yes):
@@ -745,6 +750,8 @@ def auto_apply(p, con, dry_run=False, yes=False):
           + ("Dry run: nothing is sent." if dry_run else "A browser window opens; leave it alone while it works."))
     stopped, sent, manual = {}, 0, 0
     with autoapply.browser(BROWSER_DIR) as page:
+        for j in unsure:
+            confirm_submit(con, autoapply.check(page, site_of(j["url"]), j["url"]), j)
         for s, j in todo:
             if not dry_run and sent >= left:
                 break
@@ -761,8 +768,8 @@ def auto_apply(p, con, dry_run=False, yes=False):
                 stopped[site] = res
             elif dry_run:
                 continue                          # a rehearsal changes no job's status
-            elif res == "applied":
-                set_status(con, j["key"], "applied")
+            elif res in ("applied", "unconfirmed"):
+                set_status(con, j["key"], res)
                 save_note(j, note)
                 sent += 1
             elif res == "already":
@@ -777,6 +784,22 @@ def auto_apply(p, con, dry_run=False, yes=False):
         print(f"{len(pending_questions(con))} question(s) need your answer: choose 'Answer waiting questions'.")
     if manual:
         print(f"{manual} job(s) apply on the company's own site: open them from 'Review shortlist'.")
+
+
+def confirm_submit(con, verdict, j):
+    """File what the job page shows for an unconfirmed Submit. Not sent goes back in the queue once; a second
+    unconfirmed try, or a page that cannot be read on three runs, is left for the user."""
+    log_apply(con, j["key"], site_of(j["url"]), "check:" + verdict, "")
+    n = lambda pattern: con.execute("SELECT COUNT(*) FROM applies WHERE key = ? AND result LIKE ?",
+                                    (j["key"], pattern)).fetchone()[0]
+    if verdict == "applied":
+        set_status(con, j["key"], "applied")
+    elif verdict == "not_sent":
+        set_status(con, j["key"], "new" if n("unconfirmed") < 2 else "manual")
+    elif n("check:%") - n("check:not_sent") >= 3:
+        set_status(con, j["key"], "manual")
+    print(f"  checked {j['title']} - {j['company'] or '?'}: " + {"applied": "application confirmed",
+          "not_sent": "not sent"}.get(verdict, "page did not say"))
 
 
 def review(p, con):

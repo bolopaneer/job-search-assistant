@@ -70,6 +70,29 @@ NO_EASY_APPLY = "<html><body><h1>Director</h1><a href='https://example.com'>Appl
 CHECK = "<html><body><h1>Security check</h1><p>Please verify you are human.</p></body></html>"
 GUEST = "<html><body><a href='#'>Join now</a> <a href='#'>Sign in</a><h1>Director</h1><button>Apply</button></body></html>"
 
+APPLIED_THEN_CLOSED = ("<html><body><h1>Director</h1><p>No longer accepting applications</p>"
+                       "<p>Application submitted 3 days ago</p></body></html>")
+IIM_APPLIED_EXPIRED = "<html><body><h1>Lead</h1><p>This job has expired</p><button>Applied</button></body></html>"
+IIM_OPEN = "<html><body><h1>Lead</h1><button>Apply</button></body></html>"
+NO_CONFIRMATION = ("<html><body><button aria-label='Easy Apply to Lead'>Easy Apply</button>"
+                   "<div id='m' role='dialog' style='display:none'><button aria-label='Submit application'>Submit</button>"
+                   "</div><script>document.querySelector('button').onclick = () => "
+                   "document.getElementById('m').style.display = 'block';</script></body></html>")
+HEAR = """<html><body><button id="ea" aria-label="Easy Apply to Lead">Easy Apply</button>
+<div id="m" role="dialog" style="display:none">
+ <fieldset><legend>How did you hear about this job?*</legend>
+  <input type="checkbox" id="h1" required><label for="h1">Referral</label>
+  <input type="checkbox" id="h2" required><label for="h2">LinkedIn</label>
+  <input type="checkbox" id="h3" required><label for="h3">Company website</label></fieldset>
+ <button aria-label="Submit application" onclick="send()">Submit application</button></div>
+<div id="done" style="display:none">Your application was sent!</div>
+<script>
+const $ = id => document.getElementById(id);
+$('ea').onclick = () => { $('m').style.display = 'block'; };
+function send() { window.SUBMITTED = true; window.FORM = ['h1', 'h2', 'h3'].filter(i => $(i).checked);
+  $('m').style.display = 'none'; $('done').style.display = 'block'; }
+</script></body></html>"""
+
 
 @unittest.skipUnless(HAS_PW, "Playwright is not installed")
 class AutoApply(unittest.TestCase):
@@ -147,6 +170,34 @@ class AutoApply(unittest.TestCase):
         jh.save_answer(self.con, "Are you willing to relocate?", "No")
         (res, _), sent, _ = self.apply("iimjobs", IIMJOBS)
         self.assertEqual((res, sent), ("needs_answers", False))
+
+    def test_linkedin_job_applied_before_it_closed_counts_as_already_applied(self):
+        (res, _), _, _ = self.apply("linkedin", APPLIED_THEN_CLOSED)
+        self.assertEqual(res, "already")
+
+    def test_iimjobs_job_applied_before_it_expired_counts_as_already_applied(self):
+        (res, _), _, _ = self.apply("iimjobs", IIM_APPLIED_EXPIRED)
+        self.assertEqual(res, "already")
+
+    def test_how_did_you_hear_tick_boxes_get_one_answer_linkedin(self):
+        (res, why), sent, form = self.apply("linkedin", HEAR)
+        self.assertEqual(res, "applied", why)
+        self.assertEqual(form, ["h2"])
+        self.assertEqual(jh.pending_questions(self.con), [])
+
+    def test_submit_without_confirmation_is_unconfirmed_not_an_error(self):
+        (res, _), _, _ = self.apply("linkedin", NO_CONFIRMATION)
+        self.assertEqual(res, "unconfirmed")
+
+    def check(self, site, html):
+        return autoapply.check(self.page, site, self.url(site + "-check", html))
+
+    def test_check_reads_the_job_page(self):
+        self.assertEqual(self.check("linkedin", APPLIED_THEN_CLOSED), "applied")
+        self.assertEqual(self.check("linkedin", NO_CONFIRMATION), "not_sent")
+        self.assertEqual(self.check("linkedin", GUEST), "unknown")
+        self.assertEqual(self.check("iimjobs", IIM_APPLIED_EXPIRED), "applied")
+        self.assertEqual(self.check("iimjobs", IIM_OPEN), "not_sent")
 
 
 if __name__ == "__main__":

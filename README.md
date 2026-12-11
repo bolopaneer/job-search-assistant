@@ -18,7 +18,8 @@ or skip. It runs on Windows and Mac and keeps your data on your own computer.
 3. **Ranks**: scores each job out of 100 on title, skills, location, experience, salary and how recently it was posted.
 4. **Applies for you**: opens each top job in a browser window and completes the LinkedIn Easy Apply or iimjobs
    application with your saved answers. Jobs that apply on a company's own website stay on your shortlist, with a
-   cover note ready.
+   cover note ready. If a site shows no confirmation after Submit, the next run opens the job page again
+   and files it as applied, or puts it back in the queue if it was not sent.
 5. **Learns**: jobs you apply to, skip or hear back from change how similar jobs rank next time, and every new form
    question you answer is saved for the next application.
 
